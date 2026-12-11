@@ -20,8 +20,8 @@ export default defineConfig({
         lang: 'ru',
         description:
           'Планировщик силовых тренировочных циклов. Данные хранятся локально, работает офлайн.',
-        theme_color: '#0b0e13',
-        background_color: '#0b0e13',
+        theme_color: '#0a0a0b',
+        background_color: '#0a0a0b',
         display: 'standalone',
         orientation: 'portrait',
         start_url: './',
@@ -38,7 +38,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,png,svg,woff2,json,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,png,woff2,json,webmanifest}'],
         navigateFallback: 'index.html',
         navigateFallbackAllowlist: [/^\.\//],
         runtimeCaching: [

@@ -71,6 +71,8 @@ export function Settings({
           exercise_blocks: [],
           training_sessions: [],
           training_results: [],
+          cycle_runs: [],
+          exercise_completions: [],
           settings: [],
         },
       })

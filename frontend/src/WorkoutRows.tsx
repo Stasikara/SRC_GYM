@@ -10,6 +10,7 @@ import {
   updateSession,
 } from './store'
 import type { Exercise, ExerciseBlock, TrainingResult, TrainingSession } from './types'
+import { ExercisePicker } from './components/ExercisePicker'
 
 export type Runner = (fn: () => Promise<unknown>) => void
 
@@ -63,14 +64,16 @@ export function BlockRow({
   }
 
   return (
-    <li>
-      <span>
-        {name}
-        <span className="muted">
-          {' · '}
-          {block.sets_count ?? '—'}×{block.reps ?? '—'}
-          {block.weight_kg != null ? ` · ${block.weight_kg} кг` : ''}
-          {block.percent != null ? ` · ${block.percent}%` : ''}
+    <li className="edit-block-row">
+      <span className="edit-block-main">
+        <span>
+          {name}
+          <span className="muted">
+            {' · '}
+            {block.sets_count ?? '—'}×{block.reps ?? '—'}
+            {block.weight_kg != null ? ` · ${block.weight_kg} кг` : ''}
+            {block.percent != null ? ` · ${block.percent}%` : ''}
+          </span>
         </span>
       </span>
       <span className="row">
@@ -96,7 +99,7 @@ export function SessionCard({
   onError: (message: string | null) => void
 }) {
   const [open, setOpen] = useState(false)
-  const [exerciseId, setExerciseId] = useState('')
+  const [exerciseId, setExerciseId] = useState<number | null>(null)
   const [setsCount, setSetsCount] = useState('3')
   const [reps, setReps] = useState('8')
   const [weight, setWeight] = useState('')
@@ -105,19 +108,19 @@ export function SessionCard({
 
   const handleAddResult = (event: React.FormEvent) => {
     event.preventDefault()
-    const exercise = Number(exerciseId)
-    if (!exercise) {
+    if (!exerciseId) {
       onError('Выберите упражнение для результата')
       return
     }
     run(() =>
       createResult(session.id, {
-        exercise_id: exercise,
+        exercise_id: exerciseId,
         sets_count: Number(setsCount) || null,
         reps: Number(reps) || null,
         weight_kg: weight ? Number(weight) : null,
       }),
     )
+    setExerciseId(null)
   }
 
   const sessionResults = (session as TrainingSession & { results?: TrainingResult[] }).results ?? []
@@ -176,12 +179,7 @@ export function SessionCard({
 
           <form onSubmit={handleAddResult} style={{ marginTop: 8 }}>
             <div className="row">
-              <select className="input" value={exerciseId} onChange={(e) => setExerciseId(e.target.value)}>
-                <option value="">Упражнение…</option>
-                {exercises.map((exercise) => (
-                  <option key={exercise.id} value={exercise.id}>{exercise.name}</option>
-                ))}
-              </select>
+              <ExercisePicker exercises={exercises} value={exerciseId} onChange={setExerciseId} />
               <input className="input narrow" value={setsCount} onChange={(e) => setSetsCount(e.target.value)} placeholder="Подх." inputMode="numeric" />
               <input className="input narrow" value={reps} onChange={(e) => setReps(e.target.value)} placeholder="Повт." inputMode="numeric" />
               <input className="input narrow" value={weight} onChange={(e) => setWeight(e.target.value)} placeholder="Кг" inputMode="decimal" />

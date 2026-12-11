@@ -1,26 +1,32 @@
 # NEXT_AGENT
 
-You are continuing autonomous development of SRC_GYM (Telegram Mini App → standalone PWA).
+SRC_GYM is an offline-first standalone PWA. Before continuing, read
+`.agent/PROJECT_STATE.md`, `.agent/CHANGELOG.md`, `.agent/TECHNICAL_DECISIONS.md`
+and `.agent/FINAL_REPORT.md`, then verify current code rather than relying only
+on this note.
 
-## Before doing anything
-1. Read `.agent/PROJECT_STATE.md`, `.agent/CHANGELOG.md`, `.agent/TECHNICAL_DECISIONS.md`.
-2. Verify real file state — code wins over docs.
-3. Find the last completed stage and continue from `NEXT STEP` in PROJECT_STATE.md.
+## Active code and conventions
 
-## Project layout
-- `frontend/` — the NEW standalone PWA (React+TS+Vite, Dexie/IndexedDB). This is the active codebase.
-- `backend/`, `bot/`, `docker-compose.yml`, `database/` — LEGACY, keep untouched.
-- `cycle8 (1).xlsm` — Excel source model, calculations not ported.
-- `.agent/` — agent state (update after every stage).
-- Backup of original project: `../SRC_GYM_backup_*`.
+- `frontend/` is the active React + TypeScript + Vite app. Do not rewrite it.
+- `src/db.ts` is the Dexie schema; schema v3 preserves the v2 stores and indexes.
+  `src/store.ts` is the only layer for exercise/cycle data access.
+- The exercise catalog is in `src/data/exerciseCatalog.ts`. User-created and
+  built-in exercises share the IndexedDB store; hidden entries remain available
+  to existing cycle/history relations but are omitted from ordinary selection.
+- Deleting a custom exercise with planned blocks or results archives/hides it;
+  never remove its associated blocks, sessions, results, completion marks or
+  history. Built-ins may be hidden/restored, not edited/deleted.
+- `src/backup.ts` uses backup format v1 and must remain compatible with older
+  backups. Cycle runs and per-exercise completions are also backed up.
+- Exercise UI is text-only. Do not reintroduce exercise images, media maps,
+  image generation, thumbnails or service-worker media caching.
+- Hash routing and the fixed four-tab bottom navigation are established.
+  Red/black CSS variables live in `src/index.css`.
+- Backend, bot, Docker, database archive and Excel file are legacy; leave them
+  untouched. Do not read `.env`, commit or push.
 
-## Conventions
-- Hash routing (`#/...`), no react-router.
-- Store layer: `frontend/src/db.ts` (Dexie schema) + `frontend/src/store.ts` (CRUD with backend-equivalent validation). UI calls store, never Dexie directly.
-- Business rules: microcycle number 1..12 unique per cycle; day_of_week unique per microcycle; cascade deletes.
-- Dark UI, CSS variables in `frontend/src/index.css`.
-- Typecheck: `cd frontend && npx tsc --noEmit`. Build: `npm run build`. Tests: `npx vitest run`.
-- NEVER delete legacy dirs, never touch `.env` contents, never push anywhere.
+## Checks
 
-## Current stage
-See PROJECT_STATE.md → "Next concrete step".
+From `frontend/`: `npx tsc --noEmit`, `npx vitest run`, `npm run build`.
+Current state and any remaining browser verification are documented in
+`PROJECT_STATE.md` and `FINAL_REPORT.md`.

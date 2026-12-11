@@ -1,29 +1,176 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 
-import { StoreError, createExercise, deleteExercise, updateExercise } from '../store'
-import type { Exercise } from '../types'
+import { EXERCISE_CATEGORIES } from '../data/exerciseCatalog'
+import {
+  StoreError,
+  createExercise,
+  deleteExercise,
+  restoreExercise,
+  setExerciseHidden,
+  updateExercise,
+  type ExerciseInput,
+} from '../store'
+import type { Exercise, ExerciseType } from '../types'
 
-const CATEGORIES = ['Все', 'Без категории', 'Грудь', 'Спина', 'Ноги', 'Плечи', 'Руки', 'Пресс', 'Кардио']
+const TYPE_LABELS: Record<ExerciseType, string> = {
+  base: 'Базовое',
+  isolation: 'Изолирующее',
+  cardio: 'Кардио',
+  other: 'Другое',
+}
+
+type EditableExerciseType = Exclude<ExerciseType, 'other'>
+
+function editableType(exercise?: Exercise): EditableExerciseType {
+  if (exercise?.exercise_type === 'cardio' || exercise?.exercise_type === 'isolation') {
+    return exercise.exercise_type
+  }
+  return exercise?.is_multi_joint === false ? 'isolation' : 'base'
+}
+
+function ExerciseForm({
+  initial,
+  categories,
+  muscles,
+  busy,
+  submitLabel,
+  onSave,
+  onCancel,
+}: {
+  initial?: Exercise
+  categories: string[]
+  muscles: string[]
+  busy: boolean
+  submitLabel: string
+  onSave: (input: ExerciseInput) => void
+  onCancel?: () => void
+}) {
+  const [name, setName] = useState(initial?.name ?? '')
+  const [category, setCategory] = useState(initial?.category ?? '')
+  const [muscle, setMuscle] = useState(initial?.muscle ?? initial?.category ?? '')
+  const [secondary, setSecondary] = useState(initial?.muscles_secondary?.join(', ') ?? '')
+  const [equipment, setEquipment] = useState(initial?.equipment ?? '')
+  const [type, setType] = useState<EditableExerciseType>(editableType(initial))
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault()
+    onSave({
+      name,
+      category,
+      muscle,
+      muscles_secondary: secondary.split(','),
+      equipment,
+      exercise_type: type,
+    })
+  }
+
+  return (
+    <form className="exercise-form" onSubmit={handleSubmit}>
+      <label className="exercise-field exercise-field-wide">
+        <span>Название *</span>
+        <input
+          className="input"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder="Например, жим гантелей лёжа"
+          maxLength={128}
+          required
+        />
+      </label>
+      <label className="exercise-field">
+        <span>Категория</span>
+        <select className="input" value={category} onChange={(event) => setCategory(event.target.value)}>
+          <option value="">Без категории</option>
+          {categories.map((option) => (
+            <option key={option} value={option}>{option}</option>
+          ))}
+        </select>
+      </label>
+      <label className="exercise-field">
+        <span>Основная мышца</span>
+        <select className="input" value={muscle} onChange={(event) => setMuscle(event.target.value)}>
+          <option value="">Не указана</option>
+          {muscles.map((option) => (
+            <option key={option} value={option}>{option}</option>
+          ))}
+        </select>
+      </label>
+      <label className="exercise-field exercise-field-wide">
+        <span>Дополнительные мышцы</span>
+        <input
+          className="input"
+          value={secondary}
+          onChange={(event) => setSecondary(event.target.value)}
+          placeholder="Через запятую"
+          maxLength={256}
+        />
+      </label>
+      <label className="exercise-field">
+        <span>Оборудование</span>
+        <input
+          className="input"
+          value={equipment}
+          onChange={(event) => setEquipment(event.target.value)}
+          placeholder="Например, гантели"
+          maxLength={128}
+        />
+      </label>
+      <label className="exercise-field">
+        <span>Тип упражнения</span>
+        <select
+          className="input"
+          value={type}
+          onChange={(event) => setType(event.target.value as EditableExerciseType)}
+        >
+          <option value="base">Базовое</option>
+          <option value="isolation">Изолирующее</option>
+          <option value="cardio">Кардио</option>
+        </select>
+      </label>
+      <div className="row exercise-form-actions">
+        <button className="btn secondary" type="submit" disabled={busy || !name.trim()}>
+          {submitLabel}
+        </button>
+        {onCancel && (
+          <button className="btn ghost" type="button" onClick={onCancel} disabled={busy}>
+            Отмена
+          </button>
+        )}
+      </div>
+    </form>
+  )
+}
 
 export function ExerciseLibrary({
   exercises,
+  onOpen,
   onChanged,
   onError,
 }: {
   exercises: Exercise[]
+  onOpen: (id: number) => void
   onChanged: () => Promise<void>
   onError: (message: string | null) => void
 }) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('Все')
-  const [multiOnly, setMultiOnly] = useState(false)
-  const [name, setName] = useState('')
-  const [newCategory, setNewCategory] = useState('')
-  const [multiJoint, setMultiJoint] = useState(false)
+  const [muscle, setMuscle] = useState('Все')
+  const [source, setSource] = useState<'all' | 'builtin' | 'custom'>('all')
+  const [visibility, setVisibility] = useState<'active' | 'hidden'>('active')
+  const [adding, setAdding] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [editingId, setEditingId] = useState<number | null>(null)
-  const [editName, setEditName] = useState('')
-  const [editCategory, setEditCategory] = useState('')
+
+  const categories = useMemo(
+    () => Array.from(new Set([...EXERCISE_CATEGORIES, ...exercises.map((item) => item.category).filter((value): value is string => !!value)])).sort(),
+    [exercises],
+  )
+  const muscles = useMemo(
+    () => Array.from(new Set([
+      ...EXERCISE_CATEGORIES,
+      ...exercises.flatMap((item) => [item.muscle, ...(item.muscles_secondary ?? [])].filter((value): value is string => !!value)),
+    ])).sort(),
+    [exercises],
+  )
 
   const run = async (fn: () => Promise<unknown>) => {
     if (busy) return
@@ -39,156 +186,265 @@ export function ExerciseLibrary({
     }
   }
 
-  const categories = useMemo(() => {
-    const set = new Set(exercises.map((e) => e.category || 'Без категории'))
-    return ['Все', ...Array.from(set).sort()]
-  }, [exercises])
-
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return exercises.filter((e) => {
-      if (q && !e.name.toLowerCase().includes(q)) return false
-      if (category !== 'Все' && (e.category || 'Без категории') !== category) return false
-      if (multiOnly && !e.is_multi_joint) return false
+    const q = query.trim().toLocaleLowerCase()
+    return exercises.filter((exercise) => {
+      if (visibility === 'active' ? exercise.hidden || exercise.archived : !exercise.hidden && !exercise.archived) return false
+      if (source === 'builtin' && !exercise.builtin) return false
+      if (source === 'custom' && exercise.builtin) return false
+      if (category !== 'Все' && exercise.category !== category) return false
+      if (muscle !== 'Все' && exercise.muscle !== muscle && !exercise.muscles_secondary?.includes(muscle)) return false
+      if (q) {
+        const searchable = [
+          exercise.name,
+          exercise.category,
+          exercise.muscle,
+          exercise.equipment,
+          ...(exercise.muscles_secondary ?? []),
+        ].join(' ').toLocaleLowerCase()
+        if (!searchable.includes(q)) return false
+      }
       return true
     })
-  }, [exercises, query, category, multiOnly])
+  }, [exercises, query, category, muscle, source, visibility])
 
-  const handleCreate = (e: React.FormEvent) => {
-    e.preventDefault()
-    const trimmed = name.trim()
-    if (!trimmed) return
+  const builtinCount = exercises.filter((exercise) => exercise.builtin).length
+  const handleCreate = (input: ExerciseInput) => {
     void run(async () => {
-      await createExercise(trimmed, multiJoint, newCategory)
-      setName('')
-      setNewCategory('')
-      setMultiJoint(false)
-    })
-  }
-
-  const startEdit = (ex: Exercise) => {
-    setEditingId(ex.id)
-    setEditName(ex.name)
-    setEditCategory(ex.category ?? '')
-  }
-
-  const saveEdit = (ex: Exercise) => {
-    const trimmed = editName.trim()
-    if (!trimmed) return
-    void run(async () => {
-      await updateExercise(ex.id, {
-        name: trimmed,
-        category: editCategory.trim() || undefined,
-      })
-      setEditingId(null)
+      await createExercise(input)
+      setAdding(false)
     })
   }
 
   return (
     <>
-      <div className="card">
-        <div className="card-head" style={{ marginBottom: 10 }}>
-          <span>Библиотека упражнений</span>
-          <span className="badge">{exercises.length}</span>
-        </div>
+      <div className="header-row exercise-library-heading">
+        <span className="muted">{exercises.length} упражнений · {builtinCount} встроенных</span>
+        <button className="btn secondary" type="button" onClick={() => setAdding((value) => !value)}>
+          {adding ? 'Закрыть' : 'Добавить упражнение'}
+        </button>
+      </div>
 
-        <div className="row" style={{ marginBottom: 10 }}>
-          <input
-            className="input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Поиск по названию…"
+      {adding && (
+        <div className="card">
+          <div className="card-head" style={{ marginBottom: 12 }}>Новое упражнение</div>
+          <ExerciseForm
+            categories={categories}
+            muscles={muscles}
+            busy={busy}
+            submitLabel="Сохранить"
+            onSave={handleCreate}
           />
-          <select className="input narrow" value={category} onChange={(e) => setCategory(e.target.value)}>
-            {categories.map((c) => (
-              <option key={c} value={c}>{c}</option>
-            ))}
+        </div>
+      )}
+
+      <div className="card">
+        <div className="exercise-filters">
+          <input
+            className="input exercise-filter-search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Поиск по названию, мышцам, оборудованию"
+            autoComplete="off"
+          />
+          <select className="input" value={category} onChange={(event) => setCategory(event.target.value)} aria-label="Категория">
+            <option value="Все">Все категории</option>
+            {categories.map((option) => <option key={option} value={option}>{option}</option>)}
           </select>
-          <label className="muted row" style={{ flex: '0 0 auto' }}>
-            <input type="checkbox" checked={multiOnly} onChange={(e) => setMultiOnly(e.target.checked)} />
-            многосуставные
-          </label>
+          <select className="input" value={muscle} onChange={(event) => setMuscle(event.target.value)} aria-label="Мышечная группа">
+            <option value="Все">Все мышечные группы</option>
+            {muscles.map((option) => <option key={option} value={option}>{option}</option>)}
+          </select>
+          <select
+            className="input"
+            value={source}
+            onChange={(event) => setSource(event.target.value as typeof source)}
+            aria-label="Источник упражнения"
+          >
+            <option value="all">Все упражнения</option>
+            <option value="builtin">Встроенные</option>
+            <option value="custom">Мои упражнения</option>
+          </select>
+          <select
+            className="input"
+            value={visibility}
+            onChange={(event) => setVisibility(event.target.value as typeof visibility)}
+            aria-label="Видимость упражнений"
+          >
+            <option value="active">Доступные</option>
+            <option value="hidden">Скрытые</option>
+          </select>
         </div>
 
         {filtered.length === 0 ? (
-          <div className="empty">Упражнения не найдены.</div>
+          <div className="empty">Ничего не найдено. Измените фильтры.</div>
         ) : (
-          <ul className="list">
-            {filtered.map((ex) =>
-              editingId === ex.id ? (
-                <li key={ex.id}>
-                  <form
-                    className="row"
-                    style={{ flex: 1 }}
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      saveEdit(ex)
+          <div className="exercise-grid">
+            {filtered.map((exercise) => (
+              <button key={exercise.id} className="exercise-card" onClick={() => onOpen(exercise.id)}>
+                <span className="exercise-card-heading">
+                  <span className="exercise-name">{exercise.name}</span>
+                  <span className="exercise-badges">
+                    <span className="badge">{exercise.builtin ? 'Встроенное' : 'Моё'}</span>
+                    {(exercise.hidden || exercise.archived) && <span className="badge">Скрыто</span>}
+                    {exercise.archived && <span className="badge">Архив</span>}
+                  </span>
+                </span>
+                <span className="exercise-meta">
+                  {[exercise.category, exercise.muscle, exercise.exercise_type && TYPE_LABELS[exercise.exercise_type], exercise.equipment]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+export function ExerciseDetail({
+  exerciseId,
+  exercises,
+  onBack,
+  onChanged,
+  onError,
+}: {
+  exerciseId: number
+  exercises: Exercise[]
+  onBack: () => void
+  onChanged: () => Promise<void>
+  onError: (message: string | null) => void
+}) {
+  const exercise = exercises.find((item) => item.id === exerciseId)
+  const [busy, setBusy] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const categories = useMemo(
+    () => Array.from(new Set([...EXERCISE_CATEGORIES, ...exercises.map((item) => item.category).filter((value): value is string => !!value)])).sort(),
+    [exercises],
+  )
+  const muscles = useMemo(
+    () => Array.from(new Set([
+      ...EXERCISE_CATEGORIES,
+      ...exercises.flatMap((item) => [item.muscle, ...(item.muscles_secondary ?? [])].filter((value): value is string => !!value)),
+    ])).sort(),
+    [exercises],
+  )
+
+  const run = async (fn: () => Promise<unknown>) => {
+    if (busy) return
+    setBusy(true)
+    onError(null)
+    try {
+      await fn()
+      await onChanged()
+    } catch (err) {
+      onError(err instanceof StoreError || err instanceof Error ? err.message : 'Ошибка')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!exercise) {
+    return (
+      <div className="card empty center" style={{ padding: '32px 12px' }}>
+        Упражнение не найдено. <button className="linklike" onClick={onBack}>← Назад</button>
+      </div>
+    )
+  }
+
+  const handleSave = (input: ExerciseInput) => {
+    void run(async () => {
+      await updateExercise(exercise.id, {
+        ...input,
+        is_multi_joint: input.exercise_type === 'base',
+      })
+      setEditing(false)
+    })
+  }
+
+  return (
+    <>
+      <div className="header-row">
+        <button className="btn ghost small" onClick={onBack}>← Упражнения</button>
+      </div>
+
+      {editing ? (
+        <div className="card">
+          <div className="card-head" style={{ marginBottom: 12 }}>Редактирование упражнения</div>
+          <ExerciseForm
+            key={exercise.id}
+            initial={exercise}
+            categories={categories}
+            muscles={muscles}
+            busy={busy}
+            submitLabel="Сохранить"
+            onSave={handleSave}
+            onCancel={() => setEditing(false)}
+          />
+        </div>
+      ) : (
+        <div className="card">
+          <div className="card-head exercise-detail-heading">
+            <span>{exercise.name}</span>
+            <span className="exercise-badges">
+              <span className="badge">{exercise.builtin ? 'Встроенное' : 'Моё'}</span>
+              {(exercise.hidden || exercise.archived) && <span className="badge">Скрыто</span>}
+              {exercise.archived && <span className="badge">Архив</span>}
+            </span>
+          </div>
+
+          <dl className="kv">
+            {exercise.category && <><dt>Категория</dt><dd>{exercise.category}</dd></>}
+            {(exercise.muscle || exercise.category) && <><dt>Основная мышца</dt><dd>{exercise.muscle ?? exercise.category}</dd></>}
+            {!!exercise.muscles_secondary?.length && <><dt>Доп. мышцы</dt><dd>{exercise.muscles_secondary.join(', ')}</dd></>}
+            {exercise.equipment && <><dt>Оборудование</dt><dd>{exercise.equipment}</dd></>}
+            {exercise.exercise_type && <><dt>Тип</dt><dd>{TYPE_LABELS[exercise.exercise_type]}</dd></>}
+          </dl>
+
+          <div className="row exercise-detail-actions">
+            {exercise.builtin ? (
+              exercise.hidden ? (
+                <button className="btn secondary" disabled={busy} onClick={() => void run(() => setExerciseHidden(exercise.id, false))}>
+                  Восстановить
+                </button>
+              ) : (
+                <button className="btn ghost" disabled={busy} onClick={() => void run(() => setExerciseHidden(exercise.id, true))}>
+                  Скрыть
+                </button>
+              )
+            ) : (
+              <>
+                {!exercise.hidden && !exercise.archived && (
+                  <button className="btn secondary" disabled={busy} onClick={() => setEditing(true)}>
+                    Изменить
+                  </button>
+                )}
+                {exercise.hidden || exercise.archived ? (
+                  <button className="btn secondary" disabled={busy} onClick={() => void run(() => restoreExercise(exercise.id))}>
+                    Восстановить
+                  </button>
+                ) : (
+                  <button
+                    className="btn danger"
+                    disabled={busy}
+                    onClick={() => {
+                      if (!window.confirm(`Удалить упражнение «${exercise.name}»? Используемое в планах упражнение будет архивировано без удаления истории.`)) return
+                      void run(async () => {
+                        await deleteExercise(exercise.id)
+                        onBack()
+                      })
                     }}
                   >
-                    <input className="input" value={editName} onChange={(e) => setEditName(e.target.value)} autoFocus />
-                    <input className="input narrow" value={editCategory} onChange={(e) => setEditCategory(e.target.value)} placeholder="Категория" />
-                    <button className="btn small" type="submit" disabled={busy}>OK</button>
-                    <button className="btn ghost small" type="button" onClick={() => setEditingId(null)}>✕</button>
-                  </form>
-                </li>
-              ) : (
-                <li key={ex.id}>
-                  <span>
-                    {ex.name}
-                    {ex.category && <span className="badge">{ex.category}</span>}
-                    {ex.is_multi_joint && <span className="badge multi">многосуст.</span>}
-                  </span>
-                  <span className="row">
-                    <button className="btn ghost small" disabled={busy} onClick={() => startEdit(ex)}>✎</button>
-                    <button
-                      className="btn danger"
-                      disabled={busy}
-                      onClick={() => {
-                        if (!window.confirm(`Удалить упражнение «${ex.name}»? Оно будет убрано и из исторических результатов.`)) return
-                        void run(() => deleteExercise(ex.id))
-                      }}
-                    >
-                      ✕
-                    </button>
-                  </span>
-                </li>
-              ),
+                    Удалить
+                  </button>
+                )}
+              </>
             )}
-          </ul>
-        )}
-
-        <form onSubmit={handleCreate} style={{ marginTop: 12 }}>
-          <div className="row">
-            <input
-              className="input"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Новое упражнение"
-              maxLength={128}
-            />
-            <input
-              className="input narrow"
-              value={newCategory}
-              onChange={(e) => setNewCategory(e.target.value)}
-              placeholder="Категория"
-              list="exercise-categories"
-              maxLength={64}
-            />
-            <datalist id="exercise-categories">
-              {CATEGORIES.filter((c) => c !== 'Все' && c !== 'Без категории').map((c) => (
-                <option key={c} value={c} />
-              ))}
-            </datalist>
-            <label className="muted row" style={{ flex: '0 0 auto' }}>
-              <input type="checkbox" checked={multiJoint} onChange={(e) => setMultiJoint(e.target.checked)} />
-              многосуст.
-            </label>
-            <button className="btn secondary" type="submit" disabled={busy || !name.trim()}>
-              Добавить
-            </button>
           </div>
-        </form>
-      </div>
+        </div>
+      )}
     </>
   )
 }

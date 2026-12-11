@@ -1,25 +1,40 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { StoreError, listCycles, listExercises, listSessionHistory } from './store'
+import { StoreError, ensureExerciseCatalog, listCycles, listExercises, listSessionHistory } from './store'
 import { useHashRoute } from './router'
 import type { Cycle, Exercise, SessionSummary } from './types'
+import { IconCycles, IconDumbbell, IconGrid, IconHome } from './icons'
 import { Dashboard } from './views/Dashboard'
 import { Cycles } from './views/Cycles'
 import { CycleDetail } from './views/CycleDetail'
-import { ExerciseLibrary } from './views/ExerciseLibrary'
+import { ExerciseLibrary, ExerciseDetail } from './views/ExerciseLibrary'
 import { History } from './views/History'
 import { Analytics } from './views/Analytics'
 import { Settings } from './views/Settings'
+import { MoreHub } from './views/MoreHub'
 
-const PATTERNS = ['', 'cycles', 'cycles/:id', 'exercises', 'history', 'analytics', 'settings']
+const PATTERNS = [
+  '',
+  'cycles',
+  'cycles/:id',
+  'exercises',
+  'exercises/:id',
+  'history',
+  'analytics',
+  'settings',
+  'more',
+]
 
-const NAV: { path: string; label: string }[] = [
-  { path: '', label: 'Обзор' },
-  { path: 'cycles', label: 'Циклы' },
-  { path: 'exercises', label: 'Упражнения' },
-  { path: 'history', label: 'История' },
-  { path: 'analytics', label: 'Аналитика' },
-  { path: 'settings', label: 'Настройки' },
+const NAV = [
+  { path: '', label: 'Обзор', Icon: IconHome, match: (p: string) => p === '' },
+  { path: 'cycles', label: 'Циклы', Icon: IconCycles, match: (p: string) => p.startsWith('cycles') },
+  { path: 'exercises', label: 'Упражнения', Icon: IconDumbbell, match: (p: string) => p.startsWith('exercises') },
+  {
+    path: 'more',
+    label: 'Ещё',
+    Icon: IconGrid,
+    match: (p: string) => ['more', 'history', 'analytics', 'settings'].includes(p),
+  },
 ]
 
 function errorMessage(err: unknown): string {
@@ -52,6 +67,7 @@ export function App() {
   const reloadAll = useCallback(async () => {
     setError(null)
     try {
+      await ensureExerciseCatalog()
       const [c, e, h] = await Promise.all([listCycles(), listExercises(), listSessionHistory()])
       setCycles(c)
       setExercises(e)
@@ -69,8 +85,7 @@ export function App() {
 
   const path = route?.path ?? ''
   const cycleId = route?.params.id ? Number(route.params.id) : null
-  const activeNav =
-    path === '' ? '' : path.startsWith('cycles') ? 'cycles' : path.split('/')[0]
+  const exerciseId = path.startsWith('exercises/') ? Number(route?.params.id) : null
 
   const go = (p: string) => navigate(p === '' ? '/' : p)
 
@@ -80,17 +95,7 @@ export function App() {
         <button className="brand" onClick={() => go('')} title="SRC_GYM">
           SRC<span className="brand-accent">_</span>GYM
         </button>
-        <nav className="nav">
-          {NAV.map((item) => (
-            <button
-              key={item.path}
-              className={`nav-item ${activeNav === (item.path || '') || (item.path === 'cycles' && activeNav === 'cycles') ? 'active' : ''}`}
-              onClick={() => go(item.path)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
+        <span className="muted">{new Date().toLocaleDateString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short' })}</span>
       </header>
 
       {!online && <div className="offline-banner">Офлайн — данные сохраняются локально</div>}
@@ -114,17 +119,42 @@ export function App() {
             onError={setError}
           />
         ) : path === 'exercises' ? (
-          <ExerciseLibrary exercises={exercises} onChanged={reloadAll} onError={setError} />
+          <ExerciseLibrary exercises={exercises} onOpen={(id) => go(`exercises/${id}`)} onChanged={reloadAll} onError={setError} />
+        ) : path.startsWith('exercises/') && exerciseId !== null ? (
+          <ExerciseDetail
+            exerciseId={exerciseId}
+            exercises={exercises}
+            onBack={() => go('exercises')}
+            onChanged={reloadAll}
+            onError={setError}
+          />
         ) : path === 'history' ? (
           <History history={history} exercises={exercises} />
         ) : path === 'analytics' ? (
           <Analytics history={history} exercises={exercises} />
         ) : path === 'settings' ? (
           <Settings onChanged={reloadAll} onError={setError} />
+        ) : path === 'more' ? (
+          <MoreHub onNavigate={go} />
         ) : (
           <Dashboard cycles={cycles} exercises={exercises} history={history} onNavigate={go} />
         )}
       </main>
+
+      <nav className="bottom-nav" aria-label="Основная навигация">
+        <div className="bottom-nav-inner">
+          {NAV.map(({ path: navPath, label, Icon, match }) => (
+            <button
+              key={navPath}
+              className={`nav-item ${match(path) ? 'active' : ''}`}
+              onClick={() => go(navPath)}
+            >
+              <Icon />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      </nav>
     </div>
   )
 }

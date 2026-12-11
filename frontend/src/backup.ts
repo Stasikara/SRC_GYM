@@ -34,9 +34,14 @@ const TABLES = [
   'training_results',
 ] as const
 
+const OPTIONAL_TABLES = ['cycle_runs', 'exercise_completions'] as const
+
 export async function exportBackup(): Promise<BackupFile> {
   const data: Record<string, unknown[]> = {}
   for (const table of TABLES) {
+    data[table] = await (db.table(table) as Table<unknown, number>).toArray()
+  }
+  for (const table of OPTIONAL_TABLES) {
     data[table] = await (db.table(table) as Table<unknown, number>).toArray()
   }
   data.settings = await db.settings.toArray()
@@ -75,6 +80,11 @@ export function validateBackup(raw: unknown): string | null {
   for (const table of [...TABLES, 'settings']) {
     if (!Array.isArray(raw.data[table])) return `Секция data.${table} отсутствует или не массив`
   }
+  for (const table of OPTIONAL_TABLES) {
+    if (raw.data[table] !== undefined && !Array.isArray(raw.data[table])) {
+      return `Секция data.${table} должна быть массивом`
+    }
+  }
   return null
 }
 
@@ -96,9 +106,24 @@ export function parseBackup(input: string | unknown): BackupFile {
 /** Replace ALL local data with the backup content (transactional). */
 export async function importBackup(backup: BackupFile): Promise<void> {
   const d = backup.data
+  const exercisesWithoutLegacyMedia = (d.exercises as Array<Record<string, unknown>>).map(
+    (exercise) =>
+      Object.fromEntries(Object.entries(exercise).filter(([key]) => key !== 'media')),
+  )
   await db.transaction(
     'rw',
-    [db.exercises, db.cycles, db.microcycles, db.training_days, db.exercise_blocks, db.training_sessions, db.training_results, db.settings],
+    [
+      db.exercises,
+      db.cycles,
+      db.microcycles,
+      db.training_days,
+      db.exercise_blocks,
+      db.training_sessions,
+      db.training_results,
+      db.cycle_runs,
+      db.exercise_completions,
+      db.settings,
+    ],
     async () => {
       await Promise.all([
         db.exercises.clear(),
@@ -108,15 +133,19 @@ export async function importBackup(backup: BackupFile): Promise<void> {
         db.exercise_blocks.clear(),
         db.training_sessions.clear(),
         db.training_results.clear(),
+        db.cycle_runs.clear(),
+        db.exercise_completions.clear(),
         db.settings.clear(),
       ])
-      await db.exercises.bulkPut(d.exercises as never)
+      await db.exercises.bulkPut(exercisesWithoutLegacyMedia as never)
       await db.cycles.bulkPut(d.cycles as never)
       await db.microcycles.bulkPut(d.microcycles as never)
       await db.training_days.bulkPut(d.training_days as never)
       await db.exercise_blocks.bulkPut(d.exercise_blocks as never)
       await db.training_sessions.bulkPut(d.training_sessions as never)
       await db.training_results.bulkPut(d.training_results as never)
+      await db.cycle_runs.bulkPut((d.cycle_runs ?? []) as never)
+      await db.exercise_completions.bulkPut((d.exercise_completions ?? []) as never)
       await db.settings.bulkPut((d.settings ?? []) as AppSettings[])
     },
   )

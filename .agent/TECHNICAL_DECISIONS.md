@@ -26,3 +26,34 @@ Excel model `cycle8 (1).xlsm` was never ported to backend (API stored manual wei
 
 ## D8 — Backup format
 JSON export `{version: 1, exported_at, data: {exercises, cycles, microcycles, days, blocks, sessions, results, settings}}`. Import validates version + required arrays before writing; uses Dexie `bulkPut` in transaction after clearing tables (with confirmation).
+
+## D9 — Exercise illustrations (historical; superseded by D12)
+The earlier implementation used generated exercise SVG plates and synchronized
+media paths in IndexedDB. The user later chose to remove all exercise images;
+see D12. This decision is historical and does not describe the active UI.
+
+## D10 — Bottom navigation, not top tabs
+Per user request (LMS СРЦ reference): fixed bottom bar with 4 tabs,
+safe-area padding (`env(safe-area-inset-bottom)`), red active state.
+History/Analytics/Settings moved under "Ещё" hub (`MoreHub`) to keep 4 tabs;
+all existing hash routes preserved — deep links still work.
+
+## D11 — Cycle view modes & per-run completion tracking (Dexie v2)
+Added `cycle_runs` and `exercise_completions` tables in Dexie v2 rather than
+storing completion flags on `exercise_blocks` or mixing them into
+`training_sessions`/`training_results`. Each checkmark belongs to
+`(run_id, training_day_id, exercise_block_id)`. Starting a new run
+(`startNewCycleRun`) deactivates the prior active run (`is_active=false`) while
+preserving its completions and all workout session history, and creates a clean
+new run (`run_number + 1`). `backup.ts` exports both tables and imports them
+with `?? []` fallback so older v1 JSON backups remain compatible.
+
+## D12 — Text-only exercise library and safe exercise lifecycle (Dexie v3)
+Exercise images, their generated maps/components/scripts/assets and image
+pre-caching were removed. The library stores custom exercise metadata directly
+in the existing `exercises` object store and adds optional `hidden`/`archived`
+fields without changing indexes. Dexie v3 removes only the obsolete `media`
+property from existing exercise objects; all stores, IDs and workout relations
+are preserved. Built-ins are hidden/restored, unused custom records can be
+deleted, and custom records referenced by blocks or results are archived in
+place. Backup format remains v1 and strips obsolete media properties on import.

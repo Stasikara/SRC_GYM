@@ -8,12 +8,16 @@ Semantics mirror the legacy FastAPI backend:
 */
 
 import { db } from './db'
+import { EXERCISE_CATALOG } from './data/exerciseCatalog'
 import type {
   Cycle,
+  CycleRun,
   CycleTree,
   DayWithRelations,
   Exercise,
   ExerciseBlock,
+  ExerciseCompletion,
+  ExerciseType,
   Microcycle,
   MicrocycleWithDays,
   SessionWithResults,
@@ -38,52 +42,149 @@ function requireId<T>(entity: T | undefined, what: string): T {
 
 // ---------- Exercises ----------
 
+export interface ExerciseInput {
+  name: string
+  category?: string
+  muscle?: string
+  muscles_secondary?: string[]
+  equipment?: string
+  exercise_type: ExerciseType
+}
+
+function optionalText(value?: string): string | undefined {
+  return value?.trim() || undefined
+}
+
+function normalizeExerciseInput(input: ExerciseInput): Omit<Exercise, 'id'> {
+  const name = input.name.trim()
+  if (!name) throw new StoreError('Название упражнения не может быть пустым')
+  const muscles_secondary = input.muscles_secondary
+    ?.map((muscle) => muscle.trim())
+    .filter(Boolean)
+  const timestamp = now()
+
+  return {
+    name,
+    is_multi_joint: input.exercise_type === 'base',
+    category: optionalText(input.category),
+    muscle: optionalText(input.muscle),
+    muscles_secondary: muscles_secondary?.length ? muscles_secondary : undefined,
+    equipment: optionalText(input.equipment),
+    exercise_type: input.exercise_type,
+    builtin: false,
+    created_at: timestamp,
+    updated_at: timestamp,
+  }
+}
+
 export async function listExercises(): Promise<Exercise[]> {
   return db.exercises.orderBy('name').toArray()
 }
 
-export async function createExercise(
-  name: string,
-  is_multi_joint = false,
-  category?: string,
-): Promise<Exercise> {
-  const trimmed = name.trim()
-  if (!trimmed) throw new StoreError('Название упражнения не может быть пустым')
-  const id = await db.exercises.add({
-    name: trimmed,
-    is_multi_joint,
-    category: category?.trim() || undefined,
-    created_at: now(),
-    updated_at: now(),
-  } as unknown as Exercise)
+export async function createExercise(input: ExerciseInput): Promise<Exercise> {
+  const id = await db.exercises.add(normalizeExerciseInput(input) as Exercise)
   return requireId(await db.exercises.get(id), 'Упражнение')
 }
 
 export async function updateExercise(
   id: number,
-  patch: Partial<Pick<Exercise, 'name' | 'is_multi_joint' | 'category'>>,
+  patch: Partial<Pick<
+    Exercise,
+    | 'name'
+    | 'category'
+    | 'muscle'
+    | 'muscles_secondary'
+    | 'equipment'
+    | 'exercise_type'
+    | 'is_multi_joint'
+  >>,
 ): Promise<Exercise> {
   const existing = requireId(await db.exercises.get(id), 'Упражнение')
+  if (existing.builtin) throw new StoreError('Встроенные упражнения нельзя редактировать')
   const next = { ...existing, ...patch, updated_at: now() }
   if (patch.name !== undefined) {
     const trimmed = patch.name.trim()
     if (!trimmed) throw new StoreError('Название упражнения не может быть пустым')
     next.name = trimmed
   }
+  if (patch.category !== undefined) next.category = optionalText(patch.category)
+  if (patch.muscle !== undefined) next.muscle = optionalText(patch.muscle)
+  if (patch.equipment !== undefined) next.equipment = optionalText(patch.equipment)
+  if (patch.muscles_secondary !== undefined) {
+    const muscles = patch.muscles_secondary.map((muscle) => muscle.trim()).filter(Boolean)
+    next.muscles_secondary = muscles.length ? muscles : undefined
+  }
+  if (patch.exercise_type !== undefined) {
+    next.is_multi_joint = patch.exercise_type === 'base'
+  }
   await db.exercises.put(next)
   return next
 }
 
-export async function deleteExercise(id: number): Promise<void> {
-  await db.transaction(
-    'rw',
-    [db.exercises, db.exercise_blocks, db.training_results],
-    async () => {
-      await db.exercise_blocks.where('exercise_id').equals(id).delete()
-      await db.training_results.where('exercise_id').equals(id).delete()
-      await db.exercises.delete(id)
-    },
+export async function setExerciseHidden(id: number, hidden: boolean): Promise<void> {
+  const exercise = requireId(await db.exercises.get(id), 'Упражнение')
+  if (!exercise.builtin) throw new StoreError('Скрывать можно только встроенные упражнения')
+  await db.exercises.update(id, { hidden, updated_at: now() })
+}
+
+export async function restoreExercise(id: number): Promise<void> {
+  requireId(await db.exercises.get(id), 'Упражнение')
+  await db.exercises.update(id, {
+    hidden: false,
+    archived: false,
+    updated_at: now(),
+  })
+}
+
+/** Unused custom entries are deleted; referenced entries are archived in place. */
+export async function deleteExercise(id: number): Promise<'deleted' | 'archived'> {
+  return db.transaction('rw', [db.exercises, db.exercise_blocks, db.training_results], async () => {
+    const exercise = requireId(await db.exercises.get(id), 'Упражнение')
+    if (exercise.builtin) throw new StoreError('Встроенные упражнения нельзя удалить')
+
+    const [blocks, results] = await Promise.all([
+      db.exercise_blocks.where('exercise_id').equals(id).count(),
+      db.training_results.where('exercise_id').equals(id).count(),
+    ])
+    if (blocks > 0 || results > 0) {
+      await db.exercises.update(id, {
+        hidden: true,
+        archived: true,
+        updated_at: now(),
+      })
+      return 'archived'
+    }
+
+    await db.exercises.delete(id)
+    return 'deleted'
+  })
+}
+
+/** Seed the built-in catalog once. User exercises are never touched;
+ * re-running is a no-op thanks to the settings flag. */
+export async function ensureExerciseCatalog(): Promise<void> {
+  const seeded = await getSetting('catalog_seed_v2', false)
+  const existing = new Set(
+    (await db.exercises.toArray()).map((x) => `${x.category ?? ''}|${x.name}`),
   )
+  if (!seeded) {
+    const rows = EXERCISE_CATALOG.filter(
+      (c) => !existing.has(`${c.category}|${c.name}`),
+    ).map((c) => ({
+      name: c.name,
+      is_multi_joint: c.type === 'base',
+      category: c.category,
+      muscle: c.category,
+      muscles_secondary: c.secondary,
+      equipment: c.equipment,
+      exercise_type: c.type ?? 'other',
+      builtin: true,
+      created_at: now(),
+      updated_at: now(),
+    }))
+    if (rows.length) await db.exercises.bulkAdd(rows as never)
+    await setSetting('catalog_seed_v2', true)
+  }
 }
 
 // ---------- Cycles ----------
@@ -123,7 +224,16 @@ export async function updateCycle(
 export async function deleteCycle(id: number): Promise<void> {
   await db.transaction(
     'rw',
-    [db.cycles, db.microcycles, db.training_days, db.exercise_blocks, db.training_sessions, db.training_results],
+    [
+      db.cycles,
+      db.microcycles,
+      db.training_days,
+      db.exercise_blocks,
+      db.training_sessions,
+      db.training_results,
+      db.cycle_runs,
+      db.exercise_completions,
+    ],
     async () => {
       const microcycles = await db.microcycles.where('cycle_id').equals(id).toArray()
       const microIds = microcycles.map((m) => m.id)
@@ -133,6 +243,7 @@ export async function deleteCycle(id: number): Promise<void> {
       const dayIds = days.map((d) => d.id)
       if (dayIds.length) {
         await db.exercise_blocks.where('training_day_id').anyOf(dayIds).delete()
+        await db.exercise_completions.where('training_day_id').anyOf(dayIds).delete()
         const sessions = await db.training_sessions.where('training_day_id').anyOf(dayIds).toArray()
         const sessionIds = sessions.map((s) => s.id)
         if (sessionIds.length) {
@@ -140,6 +251,12 @@ export async function deleteCycle(id: number): Promise<void> {
         }
         await db.training_sessions.where('training_day_id').anyOf(dayIds).delete()
         await db.training_days.where('microcycle_id').anyOf(microIds).delete()
+      }
+      const runs = await db.cycle_runs.where('cycle_id').equals(id).toArray()
+      const runIds = runs.map((r) => r.id)
+      if (runIds.length) {
+        await db.exercise_completions.where('run_id').anyOf(runIds).delete()
+        await db.cycle_runs.where('cycle_id').equals(id).delete()
       }
       await db.microcycles.where('cycle_id').equals(id).delete()
       await db.cycles.delete(id)
@@ -166,21 +283,33 @@ export async function createMicrocycle(cycleId: number, number: number): Promise
 }
 
 export async function deleteMicrocycle(id: number): Promise<void> {
-  await db.transaction('rw', [db.microcycles, db.training_days, db.exercise_blocks, db.training_sessions, db.training_results], async () => {
-    const days = await db.training_days.where('microcycle_id').equals(id).toArray()
-    const dayIds = days.map((d) => d.id)
-    if (dayIds.length) {
-      await db.exercise_blocks.where('training_day_id').anyOf(dayIds).delete()
-      const sessions = await db.training_sessions.where('training_day_id').anyOf(dayIds).toArray()
-      const sessionIds = sessions.map((s) => s.id)
-      if (sessionIds.length) {
-        await db.training_results.where('session_id').anyOf(sessionIds).delete()
+  await db.transaction(
+    'rw',
+    [
+      db.microcycles,
+      db.training_days,
+      db.exercise_blocks,
+      db.training_sessions,
+      db.training_results,
+      db.exercise_completions,
+    ],
+    async () => {
+      const days = await db.training_days.where('microcycle_id').equals(id).toArray()
+      const dayIds = days.map((d) => d.id)
+      if (dayIds.length) {
+        await db.exercise_blocks.where('training_day_id').anyOf(dayIds).delete()
+        await db.exercise_completions.where('training_day_id').anyOf(dayIds).delete()
+        const sessions = await db.training_sessions.where('training_day_id').anyOf(dayIds).toArray()
+        const sessionIds = sessions.map((s) => s.id)
+        if (sessionIds.length) {
+          await db.training_results.where('session_id').anyOf(sessionIds).delete()
+        }
+        await db.training_sessions.where('training_day_id').anyOf(dayIds).delete()
+        await db.training_days.where('microcycle_id').equals(id).delete()
       }
-      await db.training_sessions.where('training_day_id').anyOf(dayIds).delete()
-      await db.training_days.where('microcycle_id').equals(id).delete()
-    }
-    await db.microcycles.delete(id)
-  })
+      await db.microcycles.delete(id)
+    },
+  )
 }
 
 // ---------- Training days ----------
@@ -215,16 +344,21 @@ export async function updateDay(
 }
 
 export async function deleteDay(id: number): Promise<void> {
-  await db.transaction('rw', [db.training_days, db.exercise_blocks, db.training_sessions, db.training_results], async () => {
-    await db.exercise_blocks.where('training_day_id').equals(id).delete()
-    const sessions = await db.training_sessions.where('training_day_id').equals(id).toArray()
-    const sessionIds = sessions.map((s) => s.id)
-    if (sessionIds.length) {
-      await db.training_results.where('session_id').anyOf(sessionIds).delete()
-    }
-    await db.training_sessions.where('training_day_id').equals(id).delete()
-    await db.training_days.delete(id)
-  })
+  await db.transaction(
+    'rw',
+    [db.training_days, db.exercise_blocks, db.training_sessions, db.training_results, db.exercise_completions],
+    async () => {
+      await db.exercise_blocks.where('training_day_id').equals(id).delete()
+      await db.exercise_completions.where('training_day_id').equals(id).delete()
+      const sessions = await db.training_sessions.where('training_day_id').equals(id).toArray()
+      const sessionIds = sessions.map((s) => s.id)
+      if (sessionIds.length) {
+        await db.training_results.where('session_id').anyOf(sessionIds).delete()
+      }
+      await db.training_sessions.where('training_day_id').equals(id).delete()
+      await db.training_days.delete(id)
+    },
+  )
 }
 
 // ---------- Exercise blocks (planned work) ----------
@@ -263,7 +397,10 @@ export async function updateBlock(id: number, patch: BlockPatch): Promise<Exerci
 }
 
 export async function deleteBlock(id: number): Promise<void> {
-  await db.exercise_blocks.delete(id)
+  await db.transaction('rw', [db.exercise_blocks, db.exercise_completions], async () => {
+    await db.exercise_completions.where('exercise_block_id').equals(id).delete()
+    await db.exercise_blocks.delete(id)
+  })
 }
 
 // ---------- Sessions & results ----------
@@ -400,6 +537,96 @@ export async function listSessionHistory(): Promise<import('./types').SessionSum
     .filter((s): s is NonNullable<typeof s> => s !== null)
   summaries.sort((a, b) => (b.session.completed_at ?? '').localeCompare(a.session.completed_at ?? ''))
   return summaries
+}
+
+// ---------- Cycle runs & per-day exercise completions (Advanced mode) ----------
+
+export async function listCycleRuns(cycleId: number): Promise<CycleRun[]> {
+  const runs = await db.cycle_runs.where('cycle_id').equals(cycleId).toArray()
+  return runs.sort((a, b) => b.run_number - a.run_number)
+}
+
+export async function getOrCreateActiveRun(cycleId: number): Promise<CycleRun> {
+  await requireId(await db.cycles.get(cycleId), 'Цикл')
+  const runs = await db.cycle_runs.where('cycle_id').equals(cycleId).toArray()
+  const active = runs.find((r) => r.is_active)
+  if (active) return active
+  const nextNumber = runs.reduce((m, r) => Math.max(m, r.run_number), 0) + 1
+  const id = await db.cycle_runs.add({
+    cycle_id: cycleId,
+    run_number: nextNumber,
+    started_at: now(),
+    completed_at: null,
+    is_active: true,
+  } as unknown as CycleRun)
+  return requireId(await db.cycle_runs.get(id), 'Прохождение цикла')
+}
+
+/** Start a fresh cycle run while preserving all previous runs, checkmarks,
+ * training sessions, and training results. */
+export async function startNewCycleRun(cycleId: number): Promise<CycleRun> {
+  return db.transaction('rw', [db.cycles, db.cycle_runs], async () => {
+    await requireId(await db.cycles.get(cycleId), 'Цикл')
+    const runs = await db.cycle_runs.where('cycle_id').equals(cycleId).toArray()
+    const ts = now()
+    for (const r of runs) {
+      if (r.is_active) {
+        await db.cycle_runs.update(r.id, {
+          is_active: false,
+          completed_at: r.completed_at ?? ts,
+        })
+      }
+    }
+    const nextNumber = runs.reduce((m, r) => Math.max(m, r.run_number), 0) + 1
+    const id = await db.cycle_runs.add({
+      cycle_id: cycleId,
+      run_number: nextNumber,
+      started_at: ts,
+      completed_at: null,
+      is_active: true,
+    } as unknown as CycleRun)
+    return requireId(await db.cycle_runs.get(id), 'Прохождение цикла')
+  })
+}
+
+export async function listRunCompletions(runId: number): Promise<ExerciseCompletion[]> {
+  return db.exercise_completions.where('run_id').equals(runId).toArray()
+}
+
+export async function setBlockCompletion(
+  runId: number,
+  dayId: number,
+  blockId: number,
+  completed: boolean,
+): Promise<ExerciseCompletion> {
+  await requireId(await db.cycle_runs.get(runId), 'Прохождение цикла')
+  await requireId(await db.training_days.get(dayId), 'День')
+  const block = requireId(await db.exercise_blocks.get(blockId), 'Блок')
+  if (block.training_day_id !== dayId) {
+    throw new StoreError('Упражнение не принадлежит выбранному дню')
+  }
+  const existing = await db.exercise_completions
+    .where('[run_id+exercise_block_id]')
+    .equals([runId, blockId])
+    .first()
+  const ts = now()
+  if (existing) {
+    const next: ExerciseCompletion = {
+      ...existing,
+      completed,
+      completed_at: completed ? existing.completed_at ?? ts : null,
+    }
+    await db.exercise_completions.put(next)
+    return next
+  }
+  const id = await db.exercise_completions.add({
+    run_id: runId,
+    training_day_id: dayId,
+    exercise_block_id: blockId,
+    completed,
+    completed_at: completed ? ts : null,
+  } as unknown as ExerciseCompletion)
+  return requireId(await db.exercise_completions.get(id), 'Отметка выполнения')
 }
 
 // ---------- Settings ----------

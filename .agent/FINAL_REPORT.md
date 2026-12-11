@@ -1,81 +1,79 @@
-# FINAL_REPORT — SRC_GYM standalone PWA conversion
+# FINAL_REPORT — Exercise library management
 
-Date: 2026-12-11
+Updated: 2026-12-11
 
-## Что реализовано
+## Removed exercise image system
 
-Проект преобразован из Telegram Mini App + FastAPI/PostgreSQL в полностью
-автономное PWA-приложение:
+- Removed all exercise illustrations from `frontend/public/exercises/`, the
+  exercise-to-image map, `ExerciseThumb`, the SVG and remote-media generators,
+  and image-specific tests.
+- Removed image thumbnails and technique-image previews from the exercise
+  library, simple/advanced cycle views, workout rows and exercise picker.
+  Exercise cards and selection lists now show names and text metadata only.
+- Removed SVG from the service-worker precache pattern. The three PWA app icons
+  remain because they are install/navigation assets, not exercise illustrations.
+- No exercise media dependency was present in `package.json`; no unrelated
+  dependencies were removed.
 
-- **React 18 + TS + Vite**, production build → `frontend/dist`.
-- **IndexedDB через Dexie.js** — все сущности (циклы, микроциклы, дни, блоки
-  упражнений, тренировки, результаты, каталог упражнений, настройки).
-  Никакого сервера, регистрации, Telegram.
-- **Бизнес-логика перенесена** из backend API: уникальность номера микроцикла
-  (1..12) в цикле, уникальность дня недели в микроцикле, каскадные удаления,
-  вложенные tree-чтения — всё в `frontend/src/store.ts` с транзакциями.
-- **Экраны**: Обзор (Dashboard со статкой и последними тренировками), Циклы
-  (CRUD), Конструктор цикла (микроциклы → дни → упражнения → сессии →
-  результаты), Библиотека упражнений (поиск, категории, многосуставные),
-  История (выполненные тренировки с деталями), Аналитика (динамика веса по
-  упражнению, объём по тренировкам, max/Δ), Настройки.
-- **Экспорт/импорт** версионированных JSON-бэкапов (валидация структуры и версии,
-  транзакционная замена данных), сброс всех данных с подтверждением.
-- **PWA**: manifest (standalone, ru, иконки 192/512/maskable), Workbox
-  service worker с precache и autoUpdate, офлайн-баннер, установка на
-  Android/Windows/desktop.
-- **GitHub Pages**: `base:'./'`, хэш-роутинг (не нужен SPA-fallback),
-  `.github/workflows/deploy-pages.yml` (typecheck → tests → build → deploy).
-- **Тёмная/светлая тема**, адаптивный dark-first дизайн.
+## Exercise library
 
-## Что изменено
+The shared IndexedDB catalog contains built-in and custom exercises. The library
+supports name/metadata search, category and muscle-group filters, built-in vs.
+custom filters, and visible vs. hidden views. Text-only cards display category,
+muscle group, type and equipment.
 
-- `frontend/` переписан (api.ts с Telegram initData удалён, ~1200 строк старого
-  App.tsx заменены модульной структурой).
-- Добавлены зависимости: dexie, vite-plugin-pwa, vitest, fake-indexeddb;
-  удалён @telegram-apps/sdk.
-- `backend/`, `bot/`, `docker-compose.yml`, `database/` — **не тронуты**
-  (архив).
-- Резервная копия исходного проекта: `../SRC_GYM_backup_*`.
+The add/edit form stores a required name, existing category, primary muscle,
+optional comma-separated secondary muscles, optional equipment, and one of the
+base/isolation/cardio types. Custom exercise data survives reloads because it is
+stored in the existing IndexedDB `exercises` table. Built-in entries can be
+hidden and restored; they are excluded from ordinary library results and new
+exercise pickers while their existing cycle references remain visible.
 
-## Проверки (реально выполнены)
+## Safe deletion and historical data
 
-- `npx tsc --noEmit` — чисто.
-- `npx vitest run` — **25/25 тестов** (analytics, store с fake-indexeddb,
-  backup validation).
-- `npm run build` — успешно, `dist/sw.js` + `manifest.webmanifest` сгенерированы.
-- `vite preview` + curl — `/`, manifest, sw.js, иконки отдают 200,
-  пути относительные.
+- Built-in exercises cannot be edited or deleted; the library offers hide and
+  restore actions for them.
+- Unused custom exercises are physically deleted after a confirmation.
+- If a custom exercise is referenced by an exercise block or training result,
+  delete archives and hides the exercise in place. Its ID and name remain
+  available to existing cycles, sessions, results, analytics and history.
+- No linked block, session, result, completion, cycle, microcycle, day or history
+  record is deleted by exercise removal or hiding.
 
-## Оставшиеся проблемы / ограничения
+## IndexedDB and backup compatibility
 
-1. **Не проверено в реальном браузере** — нужен ручной прогон UI и установка PWA.
-2. **Расчётное ядро Excel (`cycle8 (1).xlsm`) не портировано** — как и в
-   backend: веса/проценты вводятся вручную. Портирование требует верификации
-   формул по файлу — не выполнялось, чтобы не выдумывать математику.
-3. Нет копирования/шаблонов циклов и фильтров по датам в аналитике.
-4. Категории упражнений — свободный текст, без справочника.
+Dexie schema v3 retains the v2 stores, keys and indexes. Its non-destructive
+upgrade removes only the obsolete `media` property from existing exercise
+objects; the database is not dropped or recreated. `hidden` and `archived` are
+optional fields in existing exercise rows and need no new index.
 
-## Как запустить
+Backup format remains version 1. Export includes custom exercise attributes and
+hidden/archived status as part of the exercise rows. Import accepts the existing
+v1 shape (including older backups without cycle-run arrays) and strips obsolete
+media values without changing other exercise or workout data.
 
-```bash
-cd frontend
-npm install
-npm run dev      # http://localhost:5173 — обычное веб-приложение, без Telegram
-```
+## Verification
 
-## Как опубликовать на GitHub Pages
+Executed from `frontend/`:
 
-1. `git init` (если нужно), добавить remote, запушить в `main`.
-2. Репозиторий → Settings → Pages → Source: **GitHub Actions**.
-3. Push в `main` запустит `.github/workflows/deploy-pages.yml`:
-   typecheck → vitest → `vite build` → deploy `frontend/dist`.
-4. Приложение: `https://<user>.github.io/<repo>/` — PWA устанавливается,
-   офлайн работает после первой загрузки.
+- `npx tsc --noEmit` — passed.
+- `npx vitest run` — passed, 31 tests across 3 files (analytics, backup, store).
+- `npm run build` — passed; generated PWA precache has 12 app assets (360.22 KiB).
+- `git diff --check` — passed.
+- Production preview returned HTTP 200.
 
-## Действия, нужные от пользователя
+Headless Edge rendered the application shell at a 390×844 viewport, but stayed
+on the loading screen while IndexedDB initialized and did not produce a
+rendered-library screenshot. Therefore interactive mobile layout and offline
+browser behavior were **not** verified in a real browser during this task.
+IndexedDB persistence, archive safety and backup round-trips are covered by
+Vitest tests; the production PWA build succeeds.
 
-1. Создать GitHub-репозиторий и запушить проект (у агента нет доступа).
-2. Включить Pages → GitHub Actions в настройках репозитория.
-3. Проверить приложение в браузере и установить как PWA.
-4. При желании — перенести `.env`/секреты не нужно: у нового приложения их нет.
+## Remaining
+
+- Repeat interactive mobile and offline checks in a browser environment where
+  IndexedDB initialization completes.
+- Excel calculation engine remains unported; weights are entered manually.
+- GitHub Pages setup/publication remains a user action.
+
+Legacy `backend/`, `bot/`, `docker-compose.yml` and `database/` were not changed.
