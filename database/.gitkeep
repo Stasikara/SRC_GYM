@@ -1,0 +1,2 @@
+# Database migrations directory
+# Alembic versions are managed under backend/alembic/versions/

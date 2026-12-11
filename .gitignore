@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+.venv*/
+pip-log.txt
+pip-delete-this-directory.txt
+.tox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+.hypothesis/
+.pytest_cache/
+
+# Node / frontend
+node_modules/
+dist/
+build/
+*.local
+.env.local
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Thumbs
+Thumbs.db
+
+# Docker
+.dockerignore
+
+# Alembic
+alembic/versions/
+
+# Misc
+*.log
+*.tmp
+*.xlsm
+*.xlsx
+*/xltmp/
