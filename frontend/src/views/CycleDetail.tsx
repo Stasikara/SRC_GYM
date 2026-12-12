@@ -9,6 +9,7 @@ import {
   createMicrocycle,
   createSession,
   cycleTree,
+  deleteCycleRun,
   deleteDay,
   deleteMicrocycle,
   getOrCreateActiveRun,
@@ -254,6 +255,31 @@ export function CycleDetail({
     }
   }
 
+  const handleDeleteRun = async () => {
+    if (busy || !selectedRun) return
+    const suffix = selectedRun.is_active
+      ? ' Текущим снова станет предыдущее прохождение, если оно есть.'
+      : ''
+    if (
+      !window.confirm(
+        `Удалить прохождение #${selectedRun.run_number}? Все отметки выполнения этого прохождения будут удалены. История тренировок сохранится.${suffix}`,
+      )
+    ) {
+      return
+    }
+    setBusy(true)
+    onError(null)
+    try {
+      await deleteCycleRun(selectedRun.id)
+      await reload(mode === 'advanced')
+      await onChanged()
+    } catch (err) {
+      onError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <>
       <div className="header-row cycle-top-header">
@@ -307,6 +333,7 @@ export function CycleDetail({
           onToggleEditMode={() => setEditMode((v) => !v)}
           onSelectRun={handleSelectRun}
           onStartNewRun={handleStartNewRun}
+          onDeleteRun={handleDeleteRun}
           onToggleBlock={handleToggleBlock}
           onError={onError}
         />
@@ -433,6 +460,7 @@ function AdvancedCycleView({
   onToggleEditMode,
   onSelectRun,
   onStartNewRun,
+  onDeleteRun,
   onToggleBlock,
   onError,
 }: {
@@ -449,6 +477,7 @@ function AdvancedCycleView({
   onToggleEditMode: () => void
   onSelectRun: (runId: number) => void
   onStartNewRun: () => void
+  onDeleteRun: () => void
   onToggleBlock: (dayId: number, blockId: number) => void
   onError: (message: string | null) => void
 }) {
@@ -528,6 +557,16 @@ function AdvancedCycleView({
             >
               Начать новое прохождение
             </button>
+            {selectedRun && (
+              <button
+                type="button"
+                className="btn danger small"
+                disabled={busy}
+                onClick={onDeleteRun}
+              >
+                Удалить прохождение
+              </button>
+            )}
             {runs.length > 1 && selectedRun && (
               <select
                 className="input run-select"

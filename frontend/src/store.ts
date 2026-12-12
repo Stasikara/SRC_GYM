@@ -589,6 +589,24 @@ export async function startNewCycleRun(cycleId: number): Promise<CycleRun> {
   })
 }
 
+/** Delete a cycle run together with its completion marks. If the deleted run
+ * was the active one, the most recent remaining run becomes active again.
+ * Training sessions and results are independent history and are never touched. */
+export async function deleteCycleRun(runId: number): Promise<void> {
+  await db.transaction('rw', [db.cycle_runs, db.exercise_completions], async () => {
+    const run = requireId(await db.cycle_runs.get(runId), 'Прохождение цикла')
+    await db.exercise_completions.where('run_id').equals(runId).delete()
+    await db.cycle_runs.delete(runId)
+    if (!run.is_active) return
+
+    const remaining = await db.cycle_runs.where('cycle_id').equals(run.cycle_id).toArray()
+    const previous = remaining.sort((a, b) => b.run_number - a.run_number)[0]
+    if (previous) {
+      await db.cycle_runs.update(previous.id, { is_active: true, completed_at: null })
+    }
+  })
+}
+
 export async function listRunCompletions(runId: number): Promise<ExerciseCompletion[]> {
   return db.exercise_completions.where('run_id').equals(runId).toArray()
 }

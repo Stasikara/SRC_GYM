@@ -1069,6 +1069,12 @@ select.input:focus {
   font-size: 13px;
 }
 
+/* `select.input` is more specific than `.run-select`, so the min width that
+   keeps the run label readable has to be repeated with matching specificity. */
+select.input.run-select {
+  min-width: 190px;
+}
+
 .progress-block {
   margin: 10px 0;
 }

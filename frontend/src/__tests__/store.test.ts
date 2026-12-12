@@ -14,6 +14,7 @@ import {
   cycleTree,
   deleteBlock,
   deleteCycle,
+  deleteCycleRun,
   deleteDay,
   deleteExercise,
   ensureExerciseCatalog,
@@ -241,6 +242,35 @@ describe('cycle runs & exercise completions', () => {
     const history = await listSessionHistory()
     expect(history).toHaveLength(1)
     expect(history[0].results[0].weight_kg).toBe(100)
+  })
+
+  it('deletes a run with its completions, restores the previous active run, and keeps training history', async () => {
+    const ex = await createExercise({ name: 'Жим', exercise_type: 'base' })
+    const cycle = await createCycle('Удаление прохождения')
+    const micro = await createMicrocycle(cycle.id, 1)
+    const day = await createDay(micro.id, 'Пн')
+    const block = await createBlock(day.id, { exercise_id: ex.id })
+    await createSession(day.id, true)
+
+    const run1 = await getOrCreateActiveRun(cycle.id)
+    await setBlockCompletion(run1.id, day.id, block.id, true)
+    const run2 = await startNewCycleRun(cycle.id)
+    await setBlockCompletion(run2.id, day.id, block.id, true)
+
+    await deleteCycleRun(run2.id)
+
+    const runs = await listCycleRuns(cycle.id)
+    expect(runs.map((r) => r.id)).toEqual([run1.id])
+    expect(runs[0].is_active).toBe(true)
+    expect(await listRunCompletions(run2.id)).toHaveLength(0)
+    expect((await listRunCompletions(run1.id)).filter((c) => c.completed)).toHaveLength(1)
+    expect(await listSessionHistory()).toHaveLength(1)
+
+    await deleteCycleRun(run1.id)
+    expect(await listCycleRuns(cycle.id)).toHaveLength(0)
+    expect(await db.exercise_completions.count()).toBe(0)
+    expect(await listSessionHistory()).toHaveLength(1)
+    await expect(deleteCycleRun(run1.id)).rejects.toThrow(StoreError)
   })
 
   it('cascades completion deletions when deleting block, day, or cycle', async () => {
